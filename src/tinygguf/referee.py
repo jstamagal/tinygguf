@@ -36,7 +36,7 @@ def check(model: Path, llama_simple: Path, timeout: int = 300) -> tuple[str, obj
     """Return ('ok', None) | ('shape', (name, expected)) | ('error', text)."""
     env = dict(os.environ, LLAMA_ARG_N_GPU_LAYERS="0")
     r = subprocess.run([str(llama_simple), "-m", str(model), "-n", "1", "hi"],
-                       capture_output=True, text=True, timeout=timeout, env=env)
+                       capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
     out = r.stdout + r.stderr
     m = WRONG.search(out)
     if m:

@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from .build import build
+from .build import build, fit_type
 from .quants import type_name
 from .referee import check, find_llama
 from .shrink import Solver, plan_hparams, ratio_candidates
@@ -71,6 +71,30 @@ def _referee_loop(h, plan, solver, by_name, llama, out, name, a, log) -> bool:
     return False
 
 
+def _solve_all(attempt, h, log):
+    ok, plan, solver = attempt(())
+    if not ok:
+        cands = ratio_candidates(h)
+        for rk in [(k,) for k in cands] + list(itertools.combinations(cands, 2)):
+            log(f"referee: retry with exact-ratio scaling for {', '.join(rk)}")
+            ok, plan, solver = attempt(rk)
+            if ok:
+                break
+        if not ok:
+            log("referee: could not make the graph build; writing best effort (see messages above)")
+            ok, plan, solver = attempt(())
+    return plan, solver
+
+
+def _fallbacks(h, solver):
+    out = []
+    for t in h.tensors:
+        shape = solver.solve(t)[0]
+        if fit_type(t.ggml_type, shape) != t.ggml_type:
+            out.append(f"{t.name} {type_name(t.ggml_type)} row {shape[0]}")
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tinygguf", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -79,6 +103,8 @@ def main(argv=None):
     ap.add_argument("--embd", type=int, default=256, help="new embedding_length (default 256; K/I-quants need multiples of 256)")
     ap.add_argument("--experts", type=int, help="new expert_count (default 2x expert_used_count)")
     ap.add_argument("--min-heads", type=int, default=4, help="floor for scaled head/group counts (default 4)")
+    ap.add_argument("--strict-types", action="store_true",
+                    help="never change a tensor's quant type: double --embd until every row fits its block")
     ap.add_argument("--seed", type=int, default=0, help="weight seed (same seed -> identical file)")
     ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="override an arch hparam, e.g. --set expert_count=8")
     ap.add_argument("--referee", metavar="LLAMA_SIMPLE", help="llama-simple binary or its dir (default: auto)")
@@ -100,29 +126,26 @@ def main(argv=None):
         log("referee: llama-simple not found; using solver shapes only (see --referee)")
 
     def attempt(ratio_keys):
-        plan = plan_hparams(h, a.embd, a.experts, _parse_set(a.set), a.min_heads, ratio_keys)
+        plan = plan_hparams(h, embd, a.experts, _parse_set(a.set), a.min_heads, ratio_keys)
         solver = Solver(plan, h)
         ok = _referee_loop(h, plan, solver, by_name, llama, out, name, a, log) if llama else True
         return ok, plan, solver
 
-    ok, plan, solver = attempt(())
-    if not ok:
-        cands = ratio_candidates(h)
-        tried = [(k,) for k in cands] + [c for c in itertools.combinations(cands, 2)]
-        for rk in tried:
-            log(f"referee: retry with exact-ratio scaling for {', '.join(rk)}")
-            ok, plan, solver = attempt(rk)
-            if ok:
-                break
-        if not ok:
-            log("referee: could not make the graph build; writing best effort (check notes above)")
-            ok, plan, solver = attempt(())
+    embd = a.embd
+    while True:
+        plan, solver = _solve_all(attempt, h, log)
+        if not a.strict_types or embd >= 4096:
+            break
+        fb = _fallbacks(h, solver)
+        if not fb:
+            break
+        log(f"strict-types: {len(fb)} tensor(s) would change type at embd={embd} ({fb[0]}); retrying with {embd * 2}")
+        embd *= 2
     for n in plan.notes:
         log(f"  hparam {n}")
 
     def shapes():
         return {t.name: solver.solve(t)[0] for t in h.tensors}
-
     info = build(h, plan, shapes(), out, name, a.seed, log)
     for c in info["type_changes"]:
         log(f"  type fallback {c}")

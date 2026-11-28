@@ -160,13 +160,21 @@ def plan_hparams(h: Header, target_embd: int = 256, experts: int | None = None,
                 return 0
             if rel(k) in ratio_keys:
                 return max(1, w * target_embd // n_embd)
-            for c in counts:  # w == count * head_dim
+            def ns(key):
+                r = rel(key)
+                return r.rsplit(".", 1)[0] if "." in r else ""
+            pairs = []  # w == count * head_dim; prefer keys from w's own namespace (ssm.* with ssm.*)
+            for c in counts:
                 cv = old[c]
                 if isinstance(cv, list) or not cv:
                     continue
                 for hk, hv in head_dims.items():
                     if cv * hv == w:
-                        return new[c] * hv
+                        score = (ns(c) == ns(k)) + (ns(hk) == ns(k))
+                        pairs.append((-score, c, hv))
+            if pairs:
+                _, c, hv = min(pairs)
+                return new[c] * hv
             for fk, fv in fixed_small.items():  # w == small_fixed * n_embd
                 if fv * n_embd == w:
                     return fv * target_embd
