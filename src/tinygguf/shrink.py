@@ -28,8 +28,25 @@ ALIGN = 256
 
 COUNT_RE = re.compile(r"(head_count(_kv)?|(?<!expert_)group_count|time_step_rank)$")
 EXPERT_RE = re.compile(r"(?<![a-z])expert_count$")
-WIDTH_RE = re.compile(r"(embedding_length(_out|_per_layer_input)?|feed_forward_length|"
-                      r"(?<!kv_)lora_rank|low_rank|inner_size|intermediate_size)$")
+_WIDTH_ANY = re.compile(r"(_length|_rank|_size)$|^(length|rank)$|^embedding_length")
+_NOT_WIDTH = re.compile(r"(key_length|value_length|head_dim|state_size|dimension_count|kv_lora_rank|"
+                        r"context_length|window|vocab|block_size|conv|chunk|kernel|ngram|token|pad|"
+                        r"group_size|batch|top_k|compress|pool|markov)")
+
+
+class _WidthRe:
+    """A width is any *_length/*_rank/*_size key that is not a per-head dim, context,
+    window, vocab or kernel size (embedding_length, *feed_forward_length, q_lora_rank,
+    expert_latent_length, ssm.inner_size, hyper_connection.low_rank, ...)."""
+
+    @staticmethod
+    def search(rel_key: str):
+        last = rel_key.rsplit(".", 1)[-1]
+        return (bool(_WIDTH_ANY.search(last)) and not _NOT_WIDTH.search(rel_key)
+                and not COUNT_RE.search(rel_key) and not EXPERT_RE.search(rel_key))
+
+
+WIDTH_RE = _WidthRe()
 HEADDIM_RE = re.compile(r"(key_length|value_length|state_size|head_dim|dimension_count|kv_lora_rank)(_\w+)?$")
 HASHVOCAB_RE = re.compile(r"vocab_sizes?$")
 LAYER_RE = re.compile(r"^blk\.(\d+)\.")

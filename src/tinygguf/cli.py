@@ -43,6 +43,11 @@ def _referee_loop(h, plan, solver, by_name, llama, out, name, a, log) -> bool:
             return True
         if status == "error":
             log(f"referee: not a shape error:\n    " + info.replace("\n", "\n    "))
+            if "GGML_ASSERT" not in info:
+                log("referee: llama.cpp rejects this file for a reason unrelated to the shrink "
+                    "(often: the source GGUF needs a re-convert, or the referee's llama.cpp is too old). "
+                    "Writing solver shapes as-is.")
+                return None
             return False
         tname, exp = info
         t = by_name[tname]
@@ -73,7 +78,7 @@ def _referee_loop(h, plan, solver, by_name, llama, out, name, a, log) -> bool:
 
 def _solve_all(attempt, h, log):
     ok, plan, solver = attempt(())
-    if not ok:
+    if ok is False:
         cands = ratio_candidates(h)
         for rk in [(k,) for k in cands] + list(itertools.combinations(cands, 2)):
             log(f"referee: retry with exact-ratio scaling for {', '.join(rk)}")

@@ -72,17 +72,22 @@ Without a referee, the shapes come from the solver alone. That works for plain a
 
 ## Checked
 
-Each of these loads, runs, and gives identical output twice with the same prompt and seed:
+Each of these is built straight from the hf spec. Each loads in llama.cpp and gives identical greedy output twice, and all but Flash-Next keep **every** tensor's quant type. `scripts/regress.sh` re-runs the set.
 
-| source | arch | tiny params | file |
-|---|---|---|---|
-| unsloth/Qwen3.8-Flash-Next-GGUF UD-Q2_K_XL | qwen4exp | 430M | 277 MiB |
-| unsloth/DeepSeek-V4.1-Flash-1017-GGUF UD-IQ2_XXS | deepseek41 | 300M | 222 MiB |
-| unsloth/Qwen3.8-27B-GGUF UD-Q3_K_XL | qwen35 | 233M | 129 MiB |
-| unsloth/Qwen3-30B-A3B-GGUF UD-Q4_K_XL | qwen3moe | 254M | 155 MiB |
-| unsloth/gpt-oss-20b-GGUF F16 (MXFP4 experts) | gpt-oss | 150M | 247 MiB |
+| source | arch | tiny params | file | type changes |
+|---|---|---|---|---|
+| unsloth/Qwen3.8-Flash-Next-GGUF UD-Q2_K_XL | qwen4exp | 430M | 277 MiB | 1 (PLE table IQ4_NL→F16, row 16) |
+| unsloth/DeepSeek-V4.1-Flash-1017-GGUF UD-IQ2_XXS | deepseek41 | 300M | 222 MiB | 0 |
+| AtomicChat/Hy4-flash-GGUF AD-IQ2_S-IQ2_XXS | hy_v4_flash | 507M | 322 MiB | 0 |
+| bartowski/Ling-3.2-air-GGUF IQ3_M | bailingmoe3 | 255M | 199 MiB | 0 |
+| unsloth/Inkling-2-Mini-GGUF UD-Q2_K_XL (NVFP4+MXFP4+Q2_0+IQ+K mix) | inkling2_loop | 220M | 181 MiB | 0 |
+| unsloth/Qwen3.8-27B-GGUF UD-Q3_K_XL | qwen35 | 233M | 129 MiB | 0 |
 
-Most of the size is the full vocab × 256 embedding and output tables (the real tokenizer is kept), plus all layers. To go smaller, use `--experts`.
+Built copies are in `models/` (gitignored), with `SHA256SUMS`. Rebuilding with the same seed gives the same bytes.
+
+The AngelSlim and peasantsmith Hy4 GGUFs store the PLE table as F8_E4M3 with no `per_layer_token_embd.scale`. Current llama.cpp refuses that ("re-convert the model"), even for the full model. tinygguf still writes the tiny copy, and says the referee rejected the source.
+
+Most of the size is the full vocab × 256 embedding and output tables (the real tokenizer is kept), plus every layer with 2 × used experts. To go smaller, use `--experts`, for example `--experts 8`.
 
 ## Install
 
