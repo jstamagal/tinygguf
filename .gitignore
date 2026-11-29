@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.gguf
+models/
+scripts/regress.list
+scripts/mirror-exclude.tsv
