@@ -82,12 +82,42 @@ Each of these is built straight from the hf spec. Each loads in llama.cpp and gi
 | bartowski/Ling-3.2-air-GGUF IQ3_M | bailingmoe3 | 255M | 199 MiB | 0 |
 | unsloth/Inkling-2-Mini-GGUF UD-Q2_K_XL (NVFP4+MXFP4+Q2_0+IQ+K mix) | inkling2_loop | 220M | 181 MiB | 0 |
 | unsloth/Qwen3.8-27B-GGUF UD-Q3_K_XL | qwen35 | 233M | 129 MiB | 0 |
+| ReadyArt/Omega-Arsenal-31B-Final-GGUF ATTN8-Q4_K_M | gemma4 | 183M | 156 MiB | 0 |
+| bartowski/occamy-ai_occamy-1.0-GGUF Q4_0 | qwen35moe | 425M | 264 MiB | 0 |
+| dealignai/Nanbeige4.3-33B-UNCENSORED-GGUF Q6_K | llama | 154M | 124 MiB | 0 |
+| JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF MXFP4_MOE | mellum | 153M | 114 MiB | 0 |
+| orcarouter/Ripple-65B-abliterated-GGUF Mix-4bit | ricursive | 230M | 136 MiB | 0 |
+| prithivMLmods/Inkling-2-Mini-GGUF MXFP4_MOE | inkling2_loop | 220M | 250 MiB | 0 |
 
 Built copies are in `models/` (gitignored), with `SHA256SUMS`. Rebuilding with the same seed gives the same bytes.
 
 The AngelSlim and peasantsmith Hy4 GGUFs store the PLE table as F8_E4M3 with no `per_layer_token_embd.scale`. Current llama.cpp refuses that ("re-convert the model"), even for the full model. tinygguf still writes the tiny copy, and says the referee rejected the source.
 
+**Running tiny files: always pass a context size** (`-c 512` or similar). The file keeps the source's `context_length` (262K–2M on current models), and llama.cpp sizes the KV cache from it by default. Layers and head dims are not shrunk, so a 136 MiB file can ask for tens of GB.
+
 Most of the size is the full vocab × 256 embedding and output tables (the real tokenizer is kept), plus every layer with 2 × used experts. To go smaller, use `--experts`, for example `--experts 8`.
+
+## Mirror a local Hugging Face cache
+
+`scripts/mirror_hf.py` walks a Hugging Face "friendly view" tree (`owner/repo/file.gguf`, default `~/.cache/huggingface/models`). It writes a tiny copy of every LLM it finds to `models/`, with the same layout.
+
+```
+.venv/bin/python scripts/mirror_hf.py --list    # keep/skip table only
+.venv/bin/python scripts/mirror_hf.py -j 8      # build + verify; skips outputs that exist (--force rebuilds)
+```
+
+- **What counts as an LLM** is read from the header, not the filename:
+  - `general.type` is `model`
+  - it has a tokenizer and `token_embd.weight`
+  - its `blk.N` tensors start at 0 and cover `block_count`
+
+  That drops mmproj/CLIP, LoRA adapters, DFlash/dspark drafters, standalone MTP heads, and diffusion or other tokenizer-less models. LLM-shaped files that serve a non-LLM pipeline, such as diffusion text encoders, go in the script's `EXCLUDE` list.
+- **Splits** become one file without the `-0000N-of-0000M` suffix.
+- **Broken symlinks and missing shards** are skipped. The script never falls back to the network.
+- **Verification:** each build is written to a temp name. It is renamed into place only after it runs in llama.cpp (`-c 512`) and gives identical greedy output twice.
+- **`models/MANIFEST.tsv`** lists every source as OK, FAIL or SKIP with the reason.
+
+On the author's cache: 75 LLMs, 73 built and verified, 0 type changes, about 12 GB. The 2 failures are old unsloth Inkling-2-Mini conversions (`inkling2`, 48 blocks declared, 24 present) that current llama.cpp rejects at full size too.
 
 ## Install
 
