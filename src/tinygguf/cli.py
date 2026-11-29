@@ -13,7 +13,8 @@ from pathlib import Path
 from .build import build, fit_type
 from .quants import type_name
 from .referee import check, find_llama
-from .shrink import Solver, plan_hparams, ratio_candidates
+from .layers import slice_layers
+from .shrink import Plan, Solver, _ints, plan_hparams, ratio_candidates
 from .source import load_model_header
 
 
@@ -115,14 +116,20 @@ def main(argv=None):
     ap.add_argument("--referee", metavar="LLAMA_SIMPLE", help="llama-simple binary or its dir (default: auto)")
     ap.add_argument("--no-referee", action="store_true", help="trust the solver only")
     ap.add_argument("--max-rounds", type=int, default=200)
+    ap.add_argument("--speed", action="store_true",
+                    help="speed-tuning model: every tensor at its REAL shape and quant type, only the first "
+                         "layers (one of each layer kind). Time per layer x layers ~ the full model")
+    ap.add_argument("--layers", type=int, default=2, help="with --speed: keep at least this many layers (default 2)")
     ap.add_argument("-q", "--quiet", action="store_true")
     a = ap.parse_args(argv)
     log = (lambda *x: None) if a.quiet else (lambda *x: print(*x, file=sys.stderr, flush=True))
 
     t0 = time.time()
     name, h = load_model_header(a.model, log)
-    out = Path(a.out or f"{_slug(name)}-tiny.gguf")
+    out = Path(a.out or f"{_slug(name)}-{'speed' if a.speed else 'tiny'}.gguf")
     log(f"arch: {h.arch}  tensors: {len(h.tensors)}  header read in {time.time() - t0:.1f}s")
+    if a.speed:
+        return _speed(h, name, out, a, log, t0)
     by_name = {t.name: t for t in h.tensors}
     llama = None if a.no_referee else find_llama(a.referee)
     if llama:
@@ -159,6 +166,23 @@ def main(argv=None):
         types[type_name(t.ggml_type)] = types.get(type_name(t.ggml_type), 0) + 1
     log(f"types: {', '.join(f'{k}x{v}' for k, v in sorted(types.items()))}")
     log(f"wrote {out}  {info['params'] / 1e6:.1f}M params  {info['bytes'] / 2**20:.1f} MiB  "
+        f"{info['tensors']} tensors  {time.time() - t0:.0f}s")
+    print(out)
+
+
+def _speed(h, name, out, a, log, t0):
+    """Real shapes, real types, fewer layers: nothing is solved, so nothing can drift from the source."""
+    keep = slice_layers(h, a.layers, log)
+    old = _ints(h)
+    plan = Plan(old, {k: (list(v) if isinstance(v, list) else v) for k, v in old.items()}, keep, [])
+    shapes = {t.name: list(t.shape) for t in h.tensors}
+    llama = None if a.no_referee else find_llama(a.referee)
+    if llama:
+        build(h, plan, shapes, out, name, a.seed, log, fill=False)
+        status, info = check(out, llama)
+        log("referee: loads and runs" if status == "ok" else f"referee: {status}: {info}")
+    info = build(h, plan, shapes, out, name, a.seed, log)
+    log(f"wrote {out}  {keep} layers  {info['params'] / 1e6:.1f}M params  {info['bytes'] / 2**30:.2f} GiB  "
         f"{info['tensors']} tensors  {time.time() - t0:.0f}s")
     print(out)
 

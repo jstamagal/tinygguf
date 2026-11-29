@@ -22,6 +22,14 @@ tinygguf /srv/models/some.gguf --strict-types
 Only the GGUF **headers** are fetched (HTTP range requests, a few MB per
 shard). Nothing is downloaded in full.
 
+## Speed-tuning models (`--speed`)
+
+`tinygguf --speed SRC` keeps **every tensor at its real shape and quant type** and drops layers instead of width: it keeps the shortest prefix `blk.0..L-1` that holds one of every layer kind (kind = the set of tensor suffix, type, shape in a layer; at least `--layers`, default 2). A prefix keeps index-based layer patterns valid (every Nth layer full attention, leading dense layers, sliding-window patterns). Per-layer arrays are cut to match; trailing MTP/nextn layers are dropped.
+
+Every layer of a kind does the same work, so **time per layer × layer count + embedding/output head** is the full model's speed, from a file that loads in seconds. Example: a 27B hybrid (64 layers, linear + full attention) becomes 4 layers, 4.1B params, 2.6 GiB, real widths.
+
+Use `--speed` files for engine and kernel speed tuning on real cards; use the default tiny files for correctness, loaders and crash tests (their shrunk widths make kernels launch-bound, so their timings don't transfer).
+
 ## Options
 
 | flag | default | meaning |
@@ -35,6 +43,8 @@ shard). Nothing is downloaded in full.
 | `--set KEY=VAL` | | override any arch hparam, e.g. `--set expert_count=8` |
 | `--referee PATH` | auto | `llama-simple` binary or its dir |
 | `--no-referee` | | trust the solver alone |
+| `--speed` | off | real shapes and quant types, fewest layers covering every layer kind (see above) |
+| `--layers N` | 2 | with `--speed`, keep at least N layers |
 
 ## How it works
 
