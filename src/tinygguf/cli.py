@@ -13,7 +13,7 @@ from pathlib import Path
 from .build import build, fit_type
 from .quants import type_name
 from .referee import check, find_llama
-from .layers import slice_layers
+from .layers import shrink_hash_tables, slice_layers
 from .shrink import Plan, Solver, _ints, plan_hparams, ratio_candidates
 from .source import load_model_header
 
@@ -173,6 +173,7 @@ def main(argv=None):
 def _speed(h, name, out, a, log, t0):
     """Real shapes, real types, fewer layers: nothing is solved, so nothing can drift from the source."""
     keep = slice_layers(h, a.layers, log)
+    shrink_hash_tables(h, log=log)
     old = _ints(h)
     plan = Plan(old, {k: (list(v) if isinstance(v, list) else v) for k, v in old.items()}, keep, [])
     shapes = {t.name: list(t.shape) for t in h.tensors}

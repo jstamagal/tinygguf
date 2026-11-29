@@ -76,3 +76,52 @@ def slice_layers(h: Header, min_layers: int = 2, log=print) -> int:
         nk = h.kvs[f"{arch}.nextn_predict_layers"]
         h.kvs[nk.key] = KV(nk.key, nk.vtype, 0)
     return keep
+
+
+def shrink_hash_tables(h: Header, keep_bytes: int = 1 << 30, log=print) -> None:
+    """Hashed lookup tables (n-gram / engram / PLE vocabularies, *vocab_size(s) >= 1e6) are read a few rows
+    per token, so their size does not change the work per token; only whether lookups miss cache does. Cut
+    each to about keep_bytes (default 1 GiB, far above any GPU's last-level cache, so lookups still miss as
+    they do on the real table). Sizes shrink by one divisor, offset arrays are recomputed, and every tensor
+    dim equal to the table's row count (the sum, padded to 128 or 256) follows."""
+    from .shrink import HASHVOCAB_RE, _is_exclusive_cumsum
+    arch = h.arch
+    p = arch + "."
+
+    def pads(x):
+        return {x, -(-x // 128) * 128, -(-x // 256) * 256}
+
+    for key, kv in list(h.kvs.items()):
+        if not key.startswith(p) or not HASHVOCAB_RE.search(key[len(p):]):
+            continue
+        v = kv.value if isinstance(kv.value, list) else [kv.value]
+        if not v or not isinstance(v[0], int) or max(v) < 1_000_000:
+            continue
+        total = sum(v)
+        rows = pads(total)
+        tabs = [t for t in h.tensors if any(d in rows for d in t.shape)]
+        if not tabs:
+            continue
+        big = max(_nbytes(t) for t in tabs)
+        d = max(1, big // keep_bytes)
+        if d == 1:
+            continue
+        nv = [max(1, -(-x // d)) for x in v]
+        ntotal = sum(nv)
+        h.kvs[key] = KV(key, kv.vtype, nv if isinstance(kv.value, list) else nv[0], kv.atype)
+        for ok, okv in list(h.kvs.items()):   # offsets: exclusive cumulative sums of the sizes
+            if ok.startswith(p) and isinstance(okv.value, list) and isinstance(kv.value, list) \
+                    and _is_exclusive_cumsum(okv.value, v):
+                acc, out = 0, []
+                for y in nv:
+                    out.append(acc)
+                    acc += y
+                h.kvs[ok] = KV(ok, okv.vtype, out, okv.atype)
+        remap = {}
+        for old_r in rows:
+            new_r = ntotal if old_r == total else -(-ntotal // (128 if old_r % 256 else 256)) * (128 if old_r % 256 else 256)
+            remap[old_r] = new_r
+        for t in tabs:
+            t.shape = [remap.get(x, x) for x in t.shape]
+        log(f"speed: hash table {key[len(p):]}: {total} -> {ntotal} rows (/{d}); "
+            f"{', '.join(t.name for t in tabs)} now ~{max(_nbytes(t) for t in tabs) / 2**30:.2f} GiB")

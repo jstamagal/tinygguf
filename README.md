@@ -28,6 +28,8 @@ shard). Nothing is downloaded in full.
 
 Every layer of a kind does the same work, so **time per layer × layer count + embedding/output head** is the full model's speed, from a file that loads in seconds. Example: a 27B hybrid (64 layers, linear + full attention) becomes 4 layers, 4.1B params, 2.6 GiB, real widths.
 
+Hashed lookup tables (n-gram/PLE vocabularies, read a few rows per token) are cut to about 1 GiB: same work per token, still far larger than any GPU cache, so lookups still miss as on the real table. A 48-layer MoE with a 27 GiB PLE table becomes 4.6 GiB.
+
 Use `--speed` files for engine and kernel speed tuning on real cards; use the default tiny files for correctness, loaders and crash tests (their shrunk widths make kernels launch-bound, so their timings don't transfer).
 
 ## Options
