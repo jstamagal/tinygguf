@@ -43,16 +43,30 @@ def _req(url: str, headers: dict | None = None):
     return urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=120)
 
 
+def iter_hf_files(repo: str, rev: str = "main"):
+    """Yield file entries (including LFS digests) across all tree pages."""
+    url = f"{HF}/api/models/{repo}/tree/{urllib.parse.quote(rev, safe='')}?recursive=1"
+    while url:
+        with _req(url) as response:
+            for entry in json.load(response):
+                if entry["type"] == "file":
+                    yield entry
+            link = response.headers.get("Link", "")
+        nxt = re.search(r'<([^>]+)>\s*;\s*rel="?next\b', link)
+        url = urllib.parse.urljoin(url, nxt.group(1)) if nxt else None
+
+
 def _list_files(repo: str, rev: str = "main") -> list[str]:
-    with _req(f"{HF}/api/models/{repo}/tree/{rev}?recursive=1") as r:
-        return [f["path"] for f in json.load(r) if f["type"] == "file"]
+    return [entry["path"] for entry in iter_hf_files(repo, rev)]
 
 
-def _expand_split(files: list[str], path: str) -> list[str]:
+def _expand_split(path: str) -> list[str]:
     m = SPLIT_RE.search(path)
     if not m:
         return [path]
     n = int(m.group(2))
+    if not 1 <= int(m.group(1)) <= n:
+        raise ValueError(f"invalid shard number in {path}")
     stem = path[: m.start()]
     return [f"{stem}-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
 
@@ -61,22 +75,20 @@ def resolve(spec: str) -> tuple[str, list[str]]:
     """Return (display name, list of shard locations: URLs or local paths)."""
     if os.path.exists(os.path.expanduser(spec)):
         p = os.path.abspath(os.path.expanduser(spec))
-        m = SPLIT_RE.search(p)
-        if m:
-            n = int(m.group(2))
-            return Path(p).name, [f"{p[:m.start()]}-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
-        return Path(p).name, [p]
+        shards = _expand_split(p)
+        return Path(p).name, shards
     rev = "main"
     s = spec
     if s.startswith("https://") or s.startswith("http://"):
         m = re.match(r"https?://[^/]+/([^/]+/[^/]+)/(?:resolve|blob)/([^/]+)/(.+)$", s)
         if not m:
             raise ValueError(f"cannot parse URL {spec}")
-        repo, rev, path = m.group(1), m.group(2), m.group(3)
+        repo, rev = m.group(1), m.group(2)
+        path = urllib.parse.unquote(m.group(3).split("?")[0].split("#")[0])
     else:
         s = s.removeprefix("hf://").removeprefix("models/")
-        if "@" in s.split("/")[1]:
-            pass
+        if "/" not in s or s.startswith(("/", "./", "../")):
+            raise FileNotFoundError(spec)
         parts = s.split("/")
         repo_part = "/".join(parts[:2])
         path = "/".join(parts[2:])
@@ -95,12 +107,10 @@ def resolve(spec: str) -> tuple[str, list[str]]:
             if not cands:
                 raise ValueError(f"no GGUF matching {quant!r} in {repo}; have: {sorted(files)[:40]}")
             firsts = sorted({SPLIT_RE.sub("-00001-of-\\2.gguf", f) for f in cands})
-            firsts = [f for f in firsts if not SPLIT_RE.search(f) or f in cands or True]
             if len(firsts) > 1:
                 raise ValueError(f"ambiguous quant {quant!r} in {repo}: {firsts}")
             path = firsts[0]
-        files = _list_files(repo, rev) if SPLIT_RE.search(path) else [path]
-    shards = _expand_split([], path)
+    shards = _expand_split(path)
     base = f"{HF}/{repo}/resolve/{rev}/"
     return f"{repo}/{path}", [base + urllib.parse.quote(p) for p in shards]
 
@@ -120,7 +130,9 @@ class _RangeFile(io.RawIOBase):
             start = self.buf_start + len(self.buf)
             end = start + max(self.chunk, need_end - start) - 1
             with _req(self.url, {"Range": f"bytes={start}-{end}"}) as r:
-                data = r.read()
+                if start and r.status != 206:
+                    raise OSError("server ignored the GGUF byte range")
+                data = r.read(end - start + 1)
             if not data:
                 raise EOFError(self.url)
             self.buf += data
@@ -143,7 +155,10 @@ def read_remote_header(loc: str) -> Header:
 
 def load_model_header(spec: str, log=print) -> tuple[str, Header]:
     """Read every shard's header and merge into one Header (shard 1 holds the metadata)."""
-    name, shards = resolve(spec)
+    return merge_headers(*resolve(spec), log=log)
+
+
+def merge_headers(name: str, shards: list[str], log=print) -> tuple[str, Header]:
     log(f"source: {name} ({len(shards)} shard{'s' if len(shards) > 1 else ''})")
     merged = None
     for i, loc in enumerate(shards):
@@ -152,6 +167,9 @@ def load_model_header(spec: str, log=print) -> tuple[str, Header]:
             merged = h
         else:
             merged.tensors.extend(h.tensors)
+    count = merged.get("split.count", len(shards))
+    if count != len(shards):
+        raise ValueError(f"header declares {count} shards, found {len(shards)}. Pass a numbered GGUF path")
     for k in [k for k in merged.kvs if k.startswith("split.")]:
         del merged.kvs[k]
     return name, merged

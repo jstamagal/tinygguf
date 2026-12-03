@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -99,4 +100,4 @@ def build(h: Header, plan: Plan, shapes: dict[str, list[int]], out: Path, source
         f.truncate(end)
     tmp.replace(out)
     return {"params": params, "bytes": out.stat().st_size, "type_changes": changed,
-            "tensors": len(tensors)}
+            "tensors": len(tensors), "types": Counter(type_name(t.ggml_type) for t in tensors)}

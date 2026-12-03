@@ -1,20 +1,10 @@
-"""Speed mode: keep every tensor at its real shape and quant type, keep only
-the first few layers.
+"""Keep a real-width prefix covering each structural layer kind and any loop.
 
-Every layer of one kind has the same shapes and does the same work, so the
-time per layer measured on a few real-width layers, times the layer count,
-plus the embedding/output head, gives the full model's speed. The file loads
-in seconds instead of minutes.
-
-Which layers: the shortest prefix blk.0..blk.L-1 that holds one of every layer
-kind, a kind being the set of (tensor suffix, shape) in that layer. Quant types
-are not part of a kind: per-layer quant mixes give every layer
-its own types. The kept layers keep their real types, and the log gives their
-bytes per layer against the model's average, the factor to scale a
-bandwidth-bound (decode) time by. A prefix, not a pick, so index-based layer patterns (every 4th layer full
-attention, the first k layers dense, sliding-window patterns) still hold for
-the layers kept. Per-layer arrays are cut to the same prefix. Trailing MTP /
-nextn layers are dropped and nextn_predict_layers set to 0."""
+A kind is the set of tensor suffixes and shapes in a block. Report quantization
+coverage separately so mixed quants don't force a nearly full-size model.
+Keeping a prefix preserves index-based patterns such as periodic full attention.
+Drop trailing MTP blocks and trim per-layer metadata to match.
+"""
 from __future__ import annotations
 
 import re
@@ -46,23 +36,36 @@ def slice_layers(h: Header, min_layers: int = 2, log=print) -> int:
         raise ValueError(f"{arch}.block_count missing; cannot pick layers")
     nextn = int(h.get(f"{arch}.nextn_predict_layers", 0) or 0)
     n_main = n - nextn
+    if not 0 <= nextn < n:
+        raise ValueError(f"invalid nextn count {nextn} for {n} blocks")
+    # The loop uses physical blocks [start, end) on every pass.
+    loop_end = int(h.get(f"{arch}.loop.end", 0))
+    if not 0 <= loop_end <= n_main:
+        raise ValueError(f"{arch}.loop.end={loop_end} outside the {n_main} main blocks")
     kinds = layer_kinds(h, n_main)
     first = {}
     for i, k in enumerate(kinds):
         first.setdefault(k, i)
-    keep = min(n_main, max(min_layers, max(first.values()) + 1))
+    keep = min(n_main, max(min_layers, loop_end, max(first.values()) + 1))
     log(f"speed: {len(first)} layer kind(s) in {n_main} layers"
         f"{f' (+{nextn} nextn dropped)' if nextn else ''}; keeping blk.0..{keep - 1} "
         f"(first of each kind at {sorted(first.values())})")
 
+    # Stored bytes include every routed expert, even when only a few run.
     nbytes = [0] * n_main
+    layouts = [[] for _ in range(n_main)]
     for t in h.tensors:
         m = BLK.match(t.name)
         if m and int(m.group(1)) < n_main:
-            nbytes[int(m.group(1))] += _nbytes(t)
+            i = int(m.group(1))
+            nbytes[i] += _nbytes(t)
+            layouts[i].append((m.group(2), tuple(t.shape), t.ggml_type))
+    variants = [tuple(sorted(layer)) for layer in layouts]
+    log(f"speed: kept {len(set(variants[:keep]))}/{len(set(variants))} distinct layer layouts "
+        "(including quant types)")
     kept, avg = sum(nbytes[:keep]) / keep, sum(nbytes) / n_main
-    log(f"speed: kept layers average {kept / 2**20:.1f} MiB/layer, model {avg / 2**20:.1f} MiB/layer "
-        f"(scale decode per-layer time by {avg / kept:.3f})")
+    log(f"speed: stored weights average {kept / 2**20:.1f} MiB/layer kept, "
+        f"{avg / 2**20:.1f} MiB/layer across all main blocks")
 
     h.tensors = [t for t in h.tensors if not (BLK.match(t.name) and int(BLK.match(t.name).group(1)) >= keep)]
     for key, kv in list(h.kvs.items()):
@@ -79,11 +82,11 @@ def slice_layers(h: Header, min_layers: int = 2, log=print) -> int:
 
 
 def shrink_hash_tables(h: Header, keep_bytes: int = 1 << 30, log=print) -> None:
-    """Hashed lookup tables (n-gram / engram / PLE vocabularies, *vocab_size(s) >= 1e6) are read a few rows
-    per token, so their size does not change the work per token; only whether lookups miss cache does. Cut
-    each to about keep_bytes (default 1 GiB, far above any GPU's last-level cache, so lookups still miss as
-    they do on the real table). Sizes shrink by one divisor, offset arrays are recomputed, and every tensor
-    dim equal to the table's row count (the sum, padded to 128 or 256) follows."""
+    """Shrink large hashed lookup tables while keeping their row width.
+
+    Recompute offsets and padded row counts. Collisions and cache behavior
+    can differ from the full table.
+    """
     from .shrink import HASHVOCAB_RE, _is_exclusive_cumsum
     arch = h.arch
     p = arch + "."

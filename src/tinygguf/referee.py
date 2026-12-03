@@ -28,6 +28,8 @@ def find_llama(explicit: str | None = None) -> Path | None:
                 return p
             if (p / "llama-simple").exists():
                 return p / "llama-simple"
+    if explicit:
+        return None
     w = shutil.which("llama-simple")
     return Path(w) if w else None
 
